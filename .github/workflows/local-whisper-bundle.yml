@@ -1,0 +1,31 @@
+name: Portable local speech analysis
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/local-whisper-bundle.yml'
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - name: Build upstream CPU speech recognizer
+        run: |
+          git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp.git whisper-src
+          cd whisper-src
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON
+          cmake --build build --config Release -j 4 --target whisper-cli
+          bash models/download-ggml-model.sh base.en-q5_1
+          mkdir -p ../bundle
+          cp build/bin/whisper-cli models/ggml-base.en-q5_1.bin LICENSE ../bundle/
+          ./build/bin/whisper-cli -m models/ggml-base.en-q5_1.bin -f samples/jfk.wav -nt
+          cd ../bundle
+          sha256sum whisper-cli ggml-base.en-q5_1.bin > SHA256SUMS
+          ldd whisper-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-local-whisper
+          path: bundle/
+          compression-level: 0
+          retention-days: 1
