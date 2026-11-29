@@ -1,0 +1,37 @@
+name: Conversational voice design benchmark
+on:
+  pull_request:
+    branches: [main]
+    paths: ['style_benchmark.py', '.github/workflows/conversational-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir "torchcodec==0.6.0" voxcpm
+          python -m pip show voxcpm torch
+      - name: Test conversational voice designs
+        run: python style_benchmark.py
+      - name: Upload recordings and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conversational-samples
+          path: style-samples/
+          if-no-files-found: warn
+          retention-days: 3
