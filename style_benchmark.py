@@ -1,5 +1,6 @@
 """Evaluate free-form style control in VoxCPM2 using a short synthetic passage."""
 import json
+import random
 import time
 from pathlib import Path
 import numpy as np
@@ -26,7 +27,10 @@ def main():
     for name, description, seed in CANDIDATES:
         print(f"Generating voice {name}: {description}", flush=True)
         start = time.monotonic()
-        audio = model.generate(text=f"({description}){TEXT}", cfg_value=2.0, inference_timesteps=10, seed=seed)
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        audio = model.generate(text=f"({description}){TEXT}", cfg_value=2.0, inference_timesteps=10)
         audio = np.asarray(audio, dtype=np.float32).reshape(-1)
         peak = float(np.max(np.abs(audio)))
         rms = float(np.sqrt(np.mean(audio ** 2)))
