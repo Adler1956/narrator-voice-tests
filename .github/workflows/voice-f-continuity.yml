@@ -1,0 +1,86 @@
+name: Voice F audiobook continuity test
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/voice-f-continuity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        segment: [1, 2, 3]
+    env:
+      PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      SEGMENT: ${{ matrix.segment }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve the approved synthetic Voice F master
+        uses: actions/download-artifact@v4
+        with:
+          name: conversational-samples
+          run-id: 46295746015
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Verify the exact audition recording
+        run: |
+          echo '888a4577beaa1329995ca8b4d768711d92fb187d8dd93a37401d8b0335809b75  reference/candidate-F.wav' | sha256sum -c -
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install pinned CPU dependencies
+        run: |
+          python -m pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir "torchcodec==0.6.0" "voxcpm==2.0.3"
+      - name: Generate reference-conditioned Voice F segment
+        run: |
+          python - <<'PY'
+          import json, hashlib, os, random, time
+          from pathlib import Path
+          import numpy as np
+          import soundfile as sf
+          import torch
+          from voxcpm import VoxCPM
+          texts = ["I went into the garage for a roll of tape and came back with a screwdriver. I couldn't remember why I needed either of them. So I made an espresso and waited for the situation to develop.","Julia came in with her keys. “Did you call the plumber?” “I was about to.” “You were about to yesterday.” She picked up the screwdriver. “What's this for?” I said it was unrelated to the plumber.","She went back out. I sat down and looked at the number on my phone. It occurred to me that the plumber had probably spent the last twenty-four hours doing considerably more about our leak than I had, and he didn't even know about it."]
+          segment = int(os.environ["SEGMENT"])
+          text = texts[segment-1]
+          ref = "reference/candidate-F.wav"
+          transcript = "I told her I had everything under control. She looked at the clock, then at me. Apparently we had very different definitions of everything."
+          torch.set_num_threads(4)
+          torch.set_num_interop_threads(1)
+          seed = 314
+          random.seed(seed)
+          np.random.seed(seed)
+          torch.manual_seed(seed)
+          out = Path("f-continuity")
+          out.mkdir(exist_ok=True)
+          print("Loading the same VoxCPM2 model as the approved audition", flush=True)
+          model = VoxCPM.from_pretrained("openbmb/VoxCPM2", load_denoiser=False, optimize=False, device="cpu")
+          sr = model.tts_model.sample_rate
+          print(f"Generating segment {segment}: {text}", flush=True)
+          start = time.monotonic()
+          audio = model.generate(text=text, prompt_wav_path=ref, prompt_text=transcript, reference_wav_path=ref, cfg_value=2.0, inference_timesteps=10)
+          audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+          if not np.isfinite(audio).all() or len(audio) < 3*sr or np.max(np.abs(audio)) < 0.005 or np.sqrt(np.mean(audio**2)) < 0.001:
+              raise RuntimeError("Invalid or silent generated audio")
+          filename = f"voice-f-{segment}.wav"
+          sf.write(out/filename, audio, sr, subtype="PCM_16")
+          report = dict(segment=segment, text=text, reference_sha256=hashlib.sha256(Path(ref).read_bytes()).hexdigest(), seed=seed, sample_rate=sr, duration_seconds=round(len(audio)/sr,2), generation_seconds=round(time.monotonic()-start,2), peak=float(np.max(np.abs(audio))), rms=float(np.sqrt(np.mean(audio**2))), filename=filename)
+          (out/"report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+          print(json.dumps(report), flush=True)
+          PY
+      - name: Upload verified audio and report
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-f-continuity-${{ matrix.segment }}
+          path: f-continuity/
+          if-no-files-found: error
+          retention-days: 14
