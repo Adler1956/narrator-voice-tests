@@ -1,0 +1,97 @@
+name: Alternative narration engine comparison
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/alternative-narration-engines.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chatterbox, qwen-voice-design]
+    env:
+      PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve original synthetic Voice F
+        uses: actions/download-artifact@v4
+        with:
+          name: conversational-samples
+          run-id: 46295746015
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Verify exact reference
+        run: echo '888a4577beaa1329995ca8b4d768711d92fb187d8dd93a37401d8b0335809b75  reference/candidate-F.wav' | sha256sum -c -
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Chatterbox CPU
+        if: matrix.engine == 'chatterbox'
+        run: |
+          python -m pip install --no-cache-dir torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir "chatterbox-tts==0.1.7"
+      - name: Install Qwen TTS CPU
+        if: matrix.engine == 'qwen-voice-design'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq sox libsox-dev libsndfile1
+          python -m pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir "qwen-tts==0.1.1"
+      - name: Synthesize identical dialogue with alternative engine
+        run: |
+          python - <<'PY'
+          import os,json,time,hashlib,random
+          from pathlib import Path
+          import numpy as np
+          import torch
+          import soundfile as sf
+          engine=os.environ["ENGINE"]
+          text="Julia came in with her keys. “Did you call the plumber?” “I was about to.” “You were about to yesterday.” She picked up the screwdriver. “What's this for?” I said it was unrelated to the plumber."
+          ref="reference/candidate-F.wav"
+          torch.set_num_threads(4); torch.set_num_interop_threads(1)
+          seed=314
+          random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
+          start=time.monotonic()
+          if engine=="chatterbox":
+              from chatterbox.tts import ChatterboxTTS
+              model=ChatterboxTTS.from_pretrained(device="cpu")
+              loaded=time.monotonic()
+              # Use the approved synthetic narrator as timbre reference.
+              # Natural punctuation and whole-scene context, moderate expressiveness.
+              audio=model.generate(text,audio_prompt_path=ref,exaggeration=.7,cfg_weight=.3)
+              audio=audio.detach().cpu().numpy().reshape(-1)
+              sr=model.sr
+              settings=dict(model="Chatterbox English",reference_conditioned=True,exaggeration=.7,cfg_weight=.3)
+          else:
+              from qwen_tts import Qwen3TTSModel
+              model=Qwen3TTSModel.from_pretrained("Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",device_map="cpu",dtype=torch.float32,attn_implementation="eager")
+              loaded=time.monotonic()
+              direction="Mature American male storyteller, a warm clear medium pitched voice with a slightly weathered quality, lightly wry and quietly amused. Tell the listener an anecdote in an intimate, conversational way, never authoritative or announcer-like. Act the quoted lines as actual dialogue, with real question intonation, a beat for each answer, a quick sheepish reply, lightly teasing correction with stress on yesterday, and an understated deadpan conclusion. Keep the same narrator voice throughout. Let words flow naturally with varied pauses. No extra spoken words."
+              wavs,sr=model.generate_voice_design(text=text,language="English",instruct=direction,max_new_tokens=600)
+              audio=np.asarray(wavs[0]).reshape(-1)
+              settings=dict(model="Qwen3-TTS-12Hz-1.7B-VoiceDesign",reference_conditioned=False,direction=direction)
+          audio=np.asarray(audio,dtype=np.float32).reshape(-1)
+          peak=float(np.max(np.abs(audio))); rms=float(np.sqrt(np.mean(audio*audio)))
+          if not np.isfinite(audio).all() or not 6*sr<len(audio)<45*sr or peak<.005 or rms<.001: raise RuntimeError("Invalid audio")
+          out=Path("alternative");out.mkdir(exist_ok=True)
+          name=f"narrator-{engine}.wav"
+          sf.write(out/name,audio,sr,subtype="PCM_16")
+          report=dict(engine=engine,text=text,source_reference_sha256=hashlib.sha256(Path(ref).read_bytes()).hexdigest(),seed=seed,sample_rate=sr,duration_seconds=round(len(audio)/sr,3),model_load_seconds=round(loaded-start,2),generation_seconds=round(time.monotonic()-loaded,2),peak=peak,rms=rms,file=name,settings=settings)
+          (out/"report.json").write_text(json.dumps(report,indent=2))
+          print(json.dumps(report),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alternative-${{ matrix.engine }}
+          path: alternative/
+          if-no-files-found: error
+          retention-days: 14
