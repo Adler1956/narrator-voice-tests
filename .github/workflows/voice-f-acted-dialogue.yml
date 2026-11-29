@@ -1,0 +1,94 @@
+name: Voice F separately acted dialogue
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/voice-f-acted-dialogue.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [narration, questions, replies]
+    env:
+      PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      ACTING_GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve synthetic Voice F master
+        uses: actions/download-artifact@v4
+        with:
+          name: conversational-samples
+          run-id: 46295746015
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Verify master recording
+        run: echo '888a4577beaa1329995ca8b4d768711d92fb187d8dd93a37401d8b0335809b75  reference/candidate-F.wav' | sha256sum -c -
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install pinned CPU dependencies
+        run: |
+          python -m pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir "torchcodec==0.6.0" "voxcpm==2.0.3"
+      - name: Perform each utterance independently
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,random,time
+          from pathlib import Path
+          import numpy as np
+          import soundfile as sf
+          import torch
+          from voxcpm import VoxCPM
+          group=os.environ["ACTING_GROUP"]
+          # This test uses only the original synthetic reference and invented
+          # test passage. All seven phrases use the same voice reference.
+          base="Natural intimate American male storyteller, warm and conversational, lightly wry. "
+          lines={
+            "narration":[
+              (1,"Julia came in with her keys.","Matter-of-fact, casually talking to a friend, as if setting up a familiar domestic scene. Natural sentence stress and gentle falling intonation; not an announcer."),
+              (5,"She picked up the screwdriver.","A small observational beat, casually noticing what she is doing. Slightly expectant, with natural conversational stress."),
+              (7,"I said it was unrelated to the plumber.","Dry and faintly sheepish, a quietly funny evasive explanation, naturally stress unrelated, then let the sentence settle.")
+            ],
+            "questions":[
+              (2,"Did you call the plumber?","A genuine direct question from a spouse expecting an answer. Mildly expectant, emphasis on call, natural interrogative pitch movement on plumber and a clear question ending. Do not sound like a formal reading."),
+              (6,"What's this for?","A real curious pointed question, just noticing an object, slightly puzzled, natural interrogative emphasis. Curious, not aggressive.")
+            ],
+            "replies":[
+              (3,"I was about to.","A quick, slightly defensive and sheepish answer, caught out, understated and conversational, a small emphasis on about."),
+              (4,"You were about to yesterday.","A dry, familiar correction with slightly amused impatience, gently but clearly stress yesterday as the punchline; teasing rather than scolding.")
+            ]
+          }
+          ref="reference/candidate-F.wav"
+          seed=314
+          torch.set_num_threads(4); torch.set_num_interop_threads(1)
+          model=VoxCPM.from_pretrained("openbmb/VoxCPM2",load_denoiser=False,optimize=False,device="cpu")
+          sr=model.tts_model.sample_rate
+          out=Path("acted");out.mkdir(exist_ok=True)
+          reports=[]
+          for i,text,direction in lines[group]:
+              random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
+              start=time.monotonic()
+              wav=np.asarray(model.generate(text=f"({base}{direction}){text}",reference_wav_path=ref,cfg_value=2.0,inference_timesteps=10),dtype=np.float32).reshape(-1)
+              peak=float(np.max(np.abs(wav))); rms=float(np.sqrt(np.mean(wav**2)))
+              if not np.isfinite(wav).all() or not .35*sr<len(wav)<12*sr or peak<.005 or rms<.001: raise RuntimeError(f"Invalid audio for line {i}")
+              name=f"line-{i:02}.wav"
+              sf.write(out/name,wav,sr,subtype="PCM_16")
+              reports.append(dict(index=i,text=text,direction=direction,seed=seed,reference_sha256=hashlib.sha256(Path(ref).read_bytes()).hexdigest(),sample_rate=sr,duration_seconds=round(len(wav)/sr,3),generation_seconds=round(time.monotonic()-start,2),peak=peak,rms=rms,file=name))
+              (out/"report.json").write_text(json.dumps(reports,indent=2))
+              print(json.dumps(reports[-1]),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acted-dialogue-${{ matrix.group }}
+          path: acted/
+          if-no-files-found: error
+          retention-days: 14
