@@ -1,0 +1,83 @@
+name: Matched-text storytelling benchmark
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/voice-f-storytelling-demo.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [reference-original-style]
+    env:
+      PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve the approved synthetic Voice F recording
+        uses: actions/download-artifact@v4
+        with:
+          name: conversational-samples
+          run-id: 46295746015
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Verify original voice
+        run: echo '888a4577beaa1329995ca8b4d768711d92fb187d8dd93a37401d8b0335809b75  reference/candidate-F.wav' | sha256sum -c -
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install pinned CPU dependencies
+        run: |
+          python -m pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir "torchcodec==0.6.0" "voxcpm==2.0.3"
+      - name: Read the matched storytelling test passage
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,random,time
+          from pathlib import Path
+          import numpy as np
+          import soundfile as sf
+          import torch
+          from voxcpm import VoxCPM
+          mode=os.environ["MODE"]
+          text="Let me tell you what my grandpa told me when I was just six years old. Son, always speak the truth. People will never forget what you say."
+          original_style="Mature American man with a clear, medium pitched voice and lightly wry tone. Speak naturally as in a private conversation, not a performance. Subtle comic timing, modest expressiveness, a small thoughtful pause before the last sentence."
+          directed_style="Intimate, lightly wry, conversational mature American male storyteller. Warm, expressive spoken sentences with natural pitch movement and word stress, phrased like someone telling a friend what happened. Subtle shifts in inflection for the questions and quick defensive reply, a lightly amused emphasis on yesterday, and a dry, understated last line. Natural breaths and varied pauses. No announcer voice, no theatrical acting."
+          styles={"reference-neutral":"","reference-original-style":original_style,"reference-directed":directed_style}
+          style=styles[mode]
+          ref="reference/candidate-F.wav"
+          seed=314
+          random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
+          torch.set_num_threads(4); torch.set_num_interop_threads(1)
+          model=VoxCPM.from_pretrained("openbmb/VoxCPM2",load_denoiser=False,optimize=False,device="cpu")
+          # Reference-only enables controllable cloning (style text + timbre).
+          # The old continuity workflow used prompt audio, prompt transcript,
+          # and reference audio together, with no style text.
+          spoken=f"({style}){text}" if style else text
+          start=time.monotonic()
+          audio=np.asarray(model.generate(text=spoken,reference_wav_path=ref,cfg_value=2.0,inference_timesteps=10),dtype=np.float32).reshape(-1)
+          sr=model.tts_model.sample_rate
+          peak=float(np.max(np.abs(audio))); rms=float(np.sqrt(np.mean(audio**2)))
+          if not np.isfinite(audio).all() or not 4*sr<len(audio)<35*sr or peak<0.005 or rms<0.001: raise RuntimeError("Invalid audio")
+          out=Path("f-storytelling-demo");out.mkdir(exist_ok=True)
+          name="voice-f-storytelling-demo.wav"
+          sf.write(out/name,audio,sr,subtype="PCM_16")
+          report=dict(mode=mode,style=style,seed=seed,text=text,reference_sha256=hashlib.sha256(Path(ref).read_bytes()).hexdigest(),sample_rate=sr,duration_seconds=round(len(audio)/sr,3),generation_seconds=round(time.monotonic()-start,2),peak=peak,rms=rms,file=name)
+          (out/"report.json").write_text(json.dumps(report,indent=2))
+          print(json.dumps(report),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-f-storytelling-demo
+          path: f-storytelling-demo/
+          if-no-files-found: error
+          retention-days: 14
