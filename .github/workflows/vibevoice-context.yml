@@ -1,0 +1,88 @@
+name: Context-aware audiobook narration trial
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/vibevoice-context.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  vibevoice:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HUB_DISABLE_XET: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve the approved original synthetic voice
+        uses: actions/download-artifact@v4
+        with:
+          name: conversational-samples
+          run-id: 46295746015
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Verify synthetic reference
+        run: |
+          echo '888a4577beaa1329995ca8b4d768711d92fb187d8dd93a37401d8b0335809b75  reference/candidate-F.wav' | sha256sum -c -
+          ffmpeg -v error -y -i reference/candidate-F.wav -ar 24000 -ac 1 reference/voice-f.wav
+          free -h
+          lscpu | head -24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU-only inference dependencies
+        run: |
+          python -m pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir 'transformers==5.24.1' 'diffusers==0.35.2' accelerate soundfile librosa torchcodec==0.6.0
+      - name: Read entire scene with context-aware synthesis
+        run: |
+          python - <<'PY'
+          import json,time,hashlib
+          from pathlib import Path
+          import numpy as np
+          import torch
+          import soundfile as sf
+          from transformers import AutoProcessor,AutoModelForTextToWaveform,set_seed
+          torch.set_num_threads(4)
+          torch.set_num_interop_threads(1)
+          set_seed(42)
+          model_id="vibevoice/VibeVoice-1.5B-hf"
+          print("Loading",model_id,flush=True)
+          processor=AutoProcessor.from_pretrained(model_id)
+          model=AutoModelForTextToWaveform.from_pretrained(model_id, dtype=torch.bfloat16, device_map={"":"cpu"}).eval()
+          print("Loaded",model.dtype,model.device,flush=True)
+          output=Path("vibevoice-trial");output.mkdir(exist_ok=True)
+          # Same passage, full scene single-speaker context, no post-processing.
+          passages={
+            "julia":'Julia came in with her keys. "Did you call the plumber?" "I was about to." "You were about to yesterday." She picked up the screwdriver. "What\'s this for?" I said it was unrelated to the plumber.',
+            "story":"Let me tell you what my grandpa told me when I was just six years old. Son, always speak the truth. People will never forget what you say."
+          }
+          report={}
+          for label,text in passages.items():
+            set_seed(42)
+            conversation=[{"role":"0","content":[{"type":"text","text":text},{"type":"audio","url":str(Path("reference/voice-f.wav").resolve())}]}]
+            inputs=processor.apply_chat_template(conversation,return_dict=True,tokenize=True,add_generation_prompt=True).to(model.device,model.dtype)
+            model.generation_config.max_new_tokens=320
+            start=time.monotonic()
+            with torch.inference_mode():
+              audio=model.generate(**inputs,monitor_progress=True)
+            path=output/f"vibevoice-{label}.wav"
+            processor.save_audio(audio,str(path))
+            y,sr=sf.read(path)
+            if len(y)<sr*2 or len(y)>sr*40 or not np.isfinite(y).all() or np.max(np.abs(y))<.005:
+              raise RuntimeError(f"Invalid {label} audio")
+            report[label]={"text":text,"file":path.name,"seconds":round(len(y)/sr,2),"sr":sr,"generation_seconds":round(time.monotonic()-start,2),"reference_sha256":hashlib.sha256(Path("reference/candidate-F.wav").read_bytes()).hexdigest(),"model":model_id}
+            print(json.dumps(report[label]),flush=True)
+            (output/"report.json").write_text(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vibevoice-context-trial
+          path: vibevoice-trial/
+          if-no-files-found: warn
+          retention-days: 14
