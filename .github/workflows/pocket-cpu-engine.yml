@@ -1,0 +1,61 @@
+name: Lightweight narration engine test
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/pocket-cpu-engine.yml']
+permissions:
+  contents: read
+jobs:
+  pocket:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      PYTHONUNBUFFERED: "1"
+      HF_HUB_DISABLE_XET: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU engine
+        run: |
+          python -m pip install --no-cache-dir torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir pocket-tts scipy
+      - name: Generate fresh narration with a built-in English voice
+        run: |
+          python - <<'PY'
+          import torch,time,json,importlib.metadata
+          from pathlib import Path
+          from scipy.io import wavfile
+          from pocket_tts import TTSModel
+          torch.set_num_threads(4)
+          torch.manual_seed(42)
+          model=TTSModel.load_model()
+          # Official supplied preset: no gated cloning model or uploaded audio.
+          state=model.get_state_for_audio_prompt("marius")
+          passages={
+            "julia":'Julia came in with her keys. "Did you call the plumber?" "I was about to." "You were about to yesterday." She picked up the screwdriver. "What\'s this for?" I said it was unrelated to the plumber.',
+            "story":"Let me tell you what my grandpa told me when I was just six years old. Son, always speak the truth. People will never forget what you say."
+          }
+          out=Path("pocket-trial");out.mkdir(exist_ok=True)
+          report={}
+          for label,text in passages.items():
+            start=time.monotonic()
+            audio=model.generate_audio(state,text).detach().cpu().numpy()
+            import numpy as np
+            if not np.isfinite(audio).all() or len(audio)<model.sample_rate*2:raise RuntimeError("Invalid speech")
+            p=out/f"pocket-{label}.wav"
+            wavfile.write(p,model.sample_rate,np.rint(np.clip(audio,-1,1)*32767).astype(np.int16))
+            report[label]={"engine":"Pocket TTS "+importlib.metadata.version("pocket-tts"),"voice":"marius (supplied preset)","text":text,"file":p.name,"duration":len(audio)/model.sample_rate,"generation_seconds":time.monotonic()-start}
+            print(report[label],flush=True)
+            (out/"report.json").write_text(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pocket-engine-trial
+          path: pocket-trial/
+          if-no-files-found: warn
+          retention-days: 14
