@@ -28,16 +28,15 @@ jobs:
       - name: Verify synthetic reference
         run: |
           echo '888a4577beaa1329995ca8b4d768711d92fb187d8dd93a37401d8b0335809b75  reference/candidate-F.wav' | sha256sum -c -
-          ffmpeg -v error -y -i reference/candidate-F.wav -ar 24000 -ac 1 reference/voice-f.wav
           free -h
-          lscpu | head -24
+          lscpu
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: Install CPU-only inference dependencies
         run: |
           python -m pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install --no-cache-dir 'transformers==5.24.1' 'diffusers==0.35.2' accelerate soundfile librosa torchcodec==0.6.0
+          python -m pip install --no-cache-dir 'transformers==5.24.1' 'diffusers==0.35.2' accelerate soundfile librosa
       - name: Read entire scene with context-aware synthesis
         run: |
           python - <<'PY'
@@ -46,7 +45,12 @@ jobs:
           import numpy as np
           import torch
           import soundfile as sf
+          import librosa
           from transformers import AutoProcessor,AutoModelForTextToWaveform,set_seed
+          y,sr=sf.read('reference/candidate-F.wav')
+          if y.ndim>1: y=y.mean(axis=1)
+          if sr!=24000: y=librosa.resample(y,orig_sr=sr,target_sr=24000)
+          sf.write('reference/voice-f.wav',y,24000)
           torch.set_num_threads(4)
           torch.set_num_interop_threads(1)
           set_seed(42)
