@@ -1,0 +1,15 @@
+name: Current anonymous free narrative model QA
+on:
+  push:
+    branches: [benchmark/public-narrative-evidence-20261201]
+    paths: ['.github/workflows/current-free-reader.yml']
+permissions:
+  contents: read
+jobs:
+  named-free-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Discover and test one named free text model
+        run: python public-narrative-qa/catalog_reader_qa.py
