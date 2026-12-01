@@ -1,0 +1,31 @@
+name: Pinned tiny CPU narrative evidence model QA
+on:
+  push:
+    branches: [benchmark/public-narrative-evidence-20261201]
+    paths: ['.github/workflows/tiny-cpu-reader.yml']
+permissions:
+  contents: read
+jobs:
+  tiny-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify official runtime and 350M model bytes on runner only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/public-narrative-runtime
+          curl --fail --location --max-time 150 --retry 1 'https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-ubuntu-x64.tar.gz' -o /tmp/public-narrative-runtime/runtime.tar.gz
+          echo 'f4c45856f2afe0505333cd04893526c506ba76b90a98a32ce56319cfb517b620  /tmp/public-narrative-runtime/runtime.tar.gz' | sha256sum -c -
+          tar -xzf /tmp/public-narrative-runtime/runtime.tar.gz -C /tmp/public-narrative-runtime
+          curl --fail --location --max-time 150 --retry 1 'https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/657e078c94084481950a2d555a941481f715536b/LFM2.5-350M-QAD-Q4_0.gguf' -o /tmp/public-narrative-runtime/model.gguf
+          echo '3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d  /tmp/public-narrative-runtime/model.gguf' | sha256sum -c -
+          ls -l /tmp/public-narrative-runtime/model.gguf
+      - name: Real CPU inference against frozen blind public excerpts
+        shell: bash
+        run: |
+          set -euo pipefail
+          command_path="$(find /tmp/public-narrative-runtime -type f \( -name llama-server -o -name llama \) | head -n 1)"
+          test -n "$command_path"
+          python public-narrative-qa/native_tiny_qa.py "$(dirname "$command_path")" /tmp/public-narrative-runtime/model.gguf
