@@ -1,0 +1,22 @@
+name: Public narrative evidence model QA
+on:
+  push:
+    branches: [benchmark/public-narrative-evidence-20261201]
+    paths: ['.github/workflows/public-narrative-evidence.yml']
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/public-narrative-evidence.yml']
+permissions:
+  contents: read
+jobs:
+  named-free-model:
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [kilo, ovh]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free public-domain model admission
+        run: python public-narrative-qa/public_reader_qa.py ${{ matrix.provider }}
