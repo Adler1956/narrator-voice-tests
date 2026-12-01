@@ -1,0 +1,15 @@
+name: Cooldown-bounded public narrative model QA
+on:
+  push:
+    branches: [benchmark/public-narrative-evidence-20261201]
+    paths: ['.github/workflows/ovh-cooldown-reader.yml']
+permissions:
+  contents: read
+jobs:
+  public-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Single named free model, one request per 65 seconds
+        run: python public-narrative-qa/ovh_rate_limited_qa.py
