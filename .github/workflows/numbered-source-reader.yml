@@ -1,0 +1,15 @@
+name: Numbered source evidence model QA
+on:
+  push:
+    branches: [benchmark/public-narrative-evidence-20261201]
+    paths: ['.github/workflows/numbered-source-reader.yml']
+permissions:
+  contents: read
+jobs:
+  named-free:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nine same-fixture compact comparisons using source IDs
+        run: python public-narrative-qa/numbered_anchor_qa.py
